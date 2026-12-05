@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GridScope</title>
+<meta name="description" content="GridScope finds power-quality events (sag, swell, harmonics, transient and more) in voltage waveforms using K-Means clustering. Runs entirely in your browser.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314110d'/%3E%3Cpath d='M3 17 C8 3 11 3 16 17 S24 31 29 15' fill='none' stroke='%23ffb340' stroke-width='2.6'/%3E%3C/svg%3E">
+</head>
+<body>
+<noscript><p style="padding:24px">GridScope needs JavaScript. Please enable it in your browser.</p></noscript>
+<header class="plate">
+  <div class="brand">
+    <svg viewBox="0 0 64 32" width="54" height="27" aria-hidden="true"><rect x="0.5" y="0.5" width="63" height="31" rx="5" fill="var(--screen)"/><path d="M5 16 C13 -2 19 -2 27 16 S41 34 49 16 55 8 59 12" fill="none" stroke="var(--trace)" stroke-width="2.4" stroke-linecap="round"/></svg>
+    <div><h1>GridScope</h1><p>Power-quality event analyzer built on K-Means</p></div>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-an" aria-selected="true" aria-controls="view-an">Analyzer</button>
+    <button role="tab" id="tab-ex" aria-selected="false" aria-controls="view-ex">Cluster explorer</button>
+    <button role="tab" id="tab-rp" aria-selected="false" aria-controls="view-rp">K-Means step by step</button>
+  </nav>
+  <div class="lcd status" id="status" aria-live="polite"><span class="lamp" id="status-lamp"></span><span id="status-text">Loading model</span></div>
+</header>
+
+<main>
+<!-- ============================ ANALYZER ============================ -->
+<section id="view-an" role="tabpanel" aria-labelledby="tab-an">
+  <div class="an-grid">
+    <aside class="card controls">
+      <h2>Signal source</h2>
+      <div class="seg" role="group" aria-label="Signal source">
+        <button id="src-gen" class="on" aria-pressed="true">Build a signal</button>
+        <button id="src-up" aria-pressed="false">Upload a file</button>
+      </div>
+
+      <div id="gen-panel">
+        <fieldset class="switchbank"><legend>Event</legend>
+          <div id="event-buttons"></div>
+        </fieldset>
+        <p class="hint" id="event-hint"></p>
+        <label class="field">Feeder
+          <select id="feeder"></select>
+        </label>
+        <div id="sliders"></div>
+        <div class="slider-group">
+          <div class="slider"><label for="s-noise">Measurement noise <output id="o-noise"></output></label><input type="range" id="s-noise" min="0.002" max="0.03" step="0.001" value="0.006"></div>
+          <div class="slider"><label for="s-extra">Added harmonic distortion <output id="o-extra"></output></label><input type="range" id="s-extra" min="0" max="20" step="0.5" value="0"></div>
+        </div>
+        <div class="row">
+          <button class="btn" id="btn-random">Randomise values</button>
+          <button class="btn" id="btn-seed">New noise</button>
+        </div>
+      </div>
+
+      <div id="up-panel" hidden>
+        <label class="drop" id="drop" for="file">
+          <input type="file" id="file" accept=".csv,.txt,.tsv,text/csv,text/plain">
+          <strong>Choose a CSV or text file</strong>
+          <span id="file-name">One voltage per row, or time and voltage columns. At least 10 cycles.</span>
+        </label>
+        <div class="grid2">
+          <label class="field">Sample rate (Hz)<input type="number" id="up-fs" placeholder="auto" min="500" step="100"></label>
+          <label class="field">Supply frequency<select id="up-f0"><option value="50">50 Hz</option><option value="60">60 Hz</option></select></label>
+        </div>
+        <label class="field">Voltage reference
+          <select id="up-ref"><option value="auto">Use the record's own RMS</option><option value="value">Nominal RMS value</option></select>
+        </label>
+        <label class="field" id="vnom-wrap" hidden>Nominal RMS (same unit as the file)<input type="number" id="up-vnom" value="230" min="0" step="any"></label>
+        <button class="btn primary" id="btn-analyze-file" disabled>Analyze file</button>
+        <p class="hint">Files are read inside your browser and never uploaded. The mean (DC offset) is removed before analysis.</p>
+        <div class="row wrap">
+          <span class="hint">Try one of the samples:</span>
+          <button class="link" data-sample="demo_record_6.4kHz.csv">demo record</button>
+          <button class="link" data-sample="sample_sag.csv">sag</button>
+          <button class="link" data-sample="sample_transient.csv">transient</button>
+          <button class="link" data-sample="sample_harmonics.csv">harmonics</button>
+        </div>
+        <p class="hint">Download them: <a href="samples/demo_record_6.4kHz.csv" download>demo record</a>, <a href="samples/sample_sag.csv" download>sag</a>, <a href="samples/sample_transient.csv" download>transient</a>, <a href="samples/sample_harmonics.csv" download>harmonics</a>.</p>
+      </div>
+      <p class="msg" id="a-msg" role="alert"></p>
+    </aside>
+
+    <div class="an-main">
+      <section class="card screen-card">
+        <div class="card-head"><h2>Voltage window</h2><span class="hint" id="win-label"></span></div>
+        <div class="screen"><canvas id="scope" aria-label="Voltage waveform of the analysed window"></canvas></div>
+        <div id="strip-wrap" hidden>
+          <div class="card-head slim"><span class="hint">Each block is one 10-cycle window of the record. Select a block to inspect it.</span><span class="hint" id="strip-range"></span></div>
+          <div class="strip" id="strip" role="listbox" aria-label="Windows in the record"></div>
+          <div class="legend" id="strip-legend"></div>
+        </div>
+      </section>
+
+      <section class="card readout" aria-live="polite">
+        <h2>Result</h2>
+        <div class="lcd big" id="r-name">&nbsp;</div>
+        <p class="verdict" id="r-verdict"></p>
+        <dl class="kv">
+          <div><dt>Distance to centroid</dt><dd id="r-dist">&nbsp;</dd></div>
+          <div><dt>Typicality ratio</dt><dd id="r-ratio">&nbsp;</dd></div>
+          <div><dt>Cluster purity in training</dt><dd id="r-purity">&nbsp;</dd></div>
+        </dl>
+        <h3>Distance to every cluster</h3>
+        <div id="r-bars" class="bars"></div>
+        <h3>Measured from the waveform</h3>
+        <table class="meas" id="r-meas"></table>
+      </section>
+
+      <section class="card spec">
+        <div class="card-head"><h2>Harmonics</h2><span class="hint" id="spec-label"></span></div>
+        <canvas id="spectrum" aria-label="Harmonic spectrum"></canvas>
+      </section>
+
+      <section class="card map">
+        <div class="card-head"><h2>Where it falls on the cluster map</h2><span class="hint" id="map-label"></span></div>
+        <div id="map-an" class="plot"></div>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ EXPLORER ============================ -->
+<section id="view-ex" role="tabpanel" aria-labelledby="tab-ex" hidden>
+  <div class="ex-grid">
+    <aside class="card controls">
+      <h2>Data</h2>
+      <div class="seg" role="group" aria-label="Data source">
+        <button id="ds-built" class="on" aria-pressed="true">GridScope data</button>
+        <button id="ds-up" aria-pressed="false">Your CSV</button>
+      </div>
+      <div id="ds-upload" hidden>
+        <label class="drop" for="ds-file"><input type="file" id="ds-file" accept=".csv,.txt,.tsv"><strong>Choose a CSV table</strong><span id="ds-file-name">A header row and numeric columns.</span></label>
+      </div>
+      <p class="hint" id="ds-summary"></p>
+      <p class="hint"><a href="data/gridscope_dataset.csv" download>Download the GridScope dataset (CSV)</a></p>
+
+      <fieldset class="checks"><legend>Features to cluster on</legend>
+        <div class="row wrap"><button class="link" id="f-model">model's 11</button><button class="link" id="f-all">all numeric</button><button class="link" id="f-none">none</button></div>
+        <div id="feat-list" class="feat-list"></div>
+      </fieldset>
+
+      <h2>Settings</h2>
+      <label class="field">Scaling
+        <select id="x-scale"><option value="standard">Standardise (mean 0, spread 1)</option><option value="minmax">Min-max to 0..1</option><option value="none">None</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="x-log" checked> Log-transform skewed features</label>
+      <div class="grid2">
+        <label class="field">Clusters (k)<input type="number" id="x-k" value="8" min="2" max="20"></label>
+        <label class="field">Random seed<input type="number" id="x-seed" value="0" min="0"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="x-auto"> Pick k automatically (best silhouette, 2 to 10)</label>
+      <label class="field">Check against labels (optional)<select id="x-label"><option value="">No labels</option></select></label>
+      <button class="btn primary" id="btn-run">Run clustering</button>
+      <p class="msg" id="x-msg" role="alert"></p>
+    </aside>
+
+    <div class="ex-main">
+      <section class="card lcd-row" id="x-metrics" hidden></section>
+      <section class="card">
+        <div class="card-head"><h2>Cluster map</h2>
+          <div class="seg small" role="group" aria-label="Map dimensions"><button id="m2" class="on" aria-pressed="true">2D</button><button id="m3" aria-pressed="false">3D</button></div></div>
+        <div id="map-ex" class="plot tall"><p class="empty">Choose features and run the clustering. Points are drawn on the first principal components of your scaled data.</p></div>
+        <p class="hint" id="x-explained"></p>
+      </section>
+      <section class="card two" id="x-curves-card" hidden>
+        <div><div class="card-head"><h2>Inertia against k</h2></div><div id="plot-elbow" class="plot short"></div></div>
+        <div><div class="card-head"><h2>Silhouette against k</h2></div><div id="plot-sil" class="plot short"></div></div>
+      </section>
+      <section class="card" id="x-table-card" hidden>
+        <div class="card-head"><h2>Clusters</h2><button class="btn" id="btn-dl">Download clustered CSV</button></div>
+        <div class="table-scroll" id="x-table"></div>
+      </section>
+      <section class="card" id="x-valid-card" hidden>
+        <div class="card-head"><h2>Agreement with your labels</h2></div>
+        <div id="x-valid"></div>
+      </section>
+      <section class="card" id="x-prep-card" hidden>
+        <div class="card-head"><h2>What was done to the data</h2></div>
+        <ul id="x-prep" class="plain"></ul>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ REPLAY ============================ -->
+<section id="view-rp" role="tabpanel" aria-labelledby="tab-rp" hidden>
+  <div class="rp-grid">
+    <aside class="card controls">
+      <h2>Replay</h2>
+      <p class="hint">Runs one K-Means from scratch on the data and features chosen in the Cluster explorer, and records every iteration.</p>
+      <div class="grid2">
+        <label class="field">Clusters (k)<input type="number" id="r-k" value="8" min="2" max="20"></label>
+        <label class="field">Random seed<input type="number" id="r-seed" value="3" min="0"></label>
+      </div>
+      <button class="btn primary" id="btn-replay">Run and record</button>
+      <div id="player" hidden>
+        <div class="row"><button class="btn" id="p-play">Play</button><button class="btn" id="p-prev" aria-label="Previous iteration">Back</button><button class="btn" id="p-next" aria-label="Next iteration">Step</button></div>
+        <label class="field">Iteration <output id="p-out"></output><input type="range" id="p-range" min="0" max="0" value="0"></label>
+        <ol class="steps">
+          <li><b>Assign:</b> each point joins its nearest centroid.</li>
+          <li><b>Update:</b> each centroid moves to the mean of its points.</li>
+          <li>Repeat until no centroid moves.</li>
+        </ol>
+      </div>
+      <p class="msg" id="r-msg" role="alert"></p>
+    </aside>
+    <div class="rp-main">
+      <section class="card">
+        <div class="card-head"><h2>Assignments and centroids</h2><span class="hint" id="p-label"></span></div>
+        <div id="map-rp" class="plot tall"><p class="empty">Press “Run and record” to watch the algorithm converge.</p></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Inertia (sum of squared distances)</h2></div>
+        <div id="plot-j" class="plot short"></div>
+      </section>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>The model was trained on 3,200 synthetic 10-cycle windows built from IEEE 1159 event definitions (50 Hz, 6.4 kHz sampling). Everything on this page, including the K-Means maths, runs in your browser and nothing you load leaves your computer. It is a teaching and research tool, not a certified meter. Real recordings can look different from the training data, so check the typicality ratio.</p>
+</footer>
+
+<script src="js/plotly.min.js"></script>
+<script src="data/model.js"></script>
+<script src="data/dataset.js"></script>
+<script src="data/samples.js"></script>
+<script src="js/mathutil.js"></script>
+<script src="js/dsp.js"></script>
+<script src="js/signals.js"></script>
+<script src="js/kmeans.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
